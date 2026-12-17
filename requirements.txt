@@ -1,0 +1,8 @@
+httpx>=0.27          # async HTTP for the data-source APIs
+rich>=13.7           # console tables / colored output
+pyyaml>=6.0          # config.yaml parsing
+python-dotenv>=1.0   # load secrets from .env
+
+# Optional — only needed if you enable the matching sources:
+# web3>=6.0          # native EVM RPC (ETH/BSC/Base) beyond DexScreener
+# solana>=0.34       # native Solana RPC beyond DexScreener

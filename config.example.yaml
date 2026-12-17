@@ -1,0 +1,146 @@
+# ─────────────────────────────────────────────────────────────
+#  Pump/Dump Finder — configuration
+#
+#  These are the settings the published backtest was run with. Copy to
+#  `config.yaml` to change anything; `config.yaml` is gitignored, and the tool
+#  falls back to this file when it is absent, so a fresh clone reproduces the
+#  documented numbers. Secrets go in `.env`.
+# ─────────────────────────────────────────────────────────────
+
+# Your trading capital and per-trade risk. Used for position sizing.
+deposit: 300.0          # in quote currency (e.g. USDT)
+max_risk_pct: 2.0        # max % of deposit to risk on a single trade (5% was ruin-level)
+
+# How often to poll, in seconds.
+poll_interval: 60
+
+# Don't re-alert the same coin within this many seconds.
+cooldown: 1800
+
+# ── Data sources ────────────────────────────────────────────
+sources:
+  dexscreener:
+    enabled: true
+    # Restrict to these chains (DexScreener chain ids). Empty = all.
+    chains: [solana, ethereum, bsc, base]
+    # Optional fixed watchlist of token addresses to always check,
+    # in addition to trending discovery. Format: "chain:address".
+    watchlist: []
+    # Discover trending candidates from DexScreener boosts + profiles feeds.
+    use_trending: true
+    # Pull top pairs from the search endpoint for each query. Each query returns
+    # up to ~30 pairs by liquidity. Add more queries to widen the scan.
+    search_queries: [SOL, WETH, WBNB, USDC, USDT, pump]
+    search_min_liquidity_usd: 20000
+    search_top_per_query: 30
+    bybit_universe:
+      enabled: true
+      rotate_per_cycle: 40
+      refresh_hours: 12
+      quote_coins: [USDT, USDC]
+  # Native RPC adapters — stubs, off by default (need endpoints in .env).
+  evm:
+    enabled: false
+  solana:
+    enabled: false
+  cex:
+    enabled: false
+
+# ── On-chain / security provider (rug & honeypot filter) ────
+onchain:
+  goplus:
+    enabled: true        # free, no key required
+  # Hard filters: candidates failing these never alert.
+  filters:
+    drop_honeypot: true          # unsellable / can't-sell tokens
+    drop_unlocked_lp: false      # set true to require locked/burned LP
+    drop_mintable: false         # set true to drop tokens with active mint authority
+    max_top10_holders_pct: 90    # drop if top-10 wallets exceed this %
+    max_buy_tax_pct: 15
+    max_sell_tax_pct: 15
+
+# ── Pump detection thresholds ───────────────────────────────
+pump:
+  window: h1                 # which DexScreener window drives the check (m5|h1|h6)
+  min_price_pct: 20.0        # min h1 move to count as a pump (long-continuation: buy real strength)
+  min_vol_spike: 6.0         # h1 volume vs. (h24/24) baseline — climax participation
+  min_buy_pressure: 0.55     # buys / (buys + sells) over the window
+  max_pair_age_hours: 0      # 0 = no max; e.g. 72 to focus on fresh pairs
+  min_liquidity_usd: 20000   # ignore illiquid dust
+  # Rollover gate (SHORT only): fire once the pump is still up but m5 has turned
+  # down — "short the decline". Off: the bake-off showed every short variant lost.
+  require_rollover: false
+  rollover_m5_pct: 2.0       # require m5 <= -2% (the pump is rolling over)
+  # Continuation gate (LONG): only buy while the move is STILL rising on m5 — buy
+  # confirmed strength, don't catch a knife. This is the chosen edge (see notes).
+  require_continuation: true
+  continuation_m5_pct: 1.0   # require m5 >= +1% (momentum still intact)
+
+# ── Setup quality ───────────────────────────────────────────
+setups:
+  # A+ mode: take only the highest-conviction exhaustion shorts. Far fewer
+  # signals, aiming for a higher win rate. Tightens thresholds AND rejects coins
+  # where buyers are still firmly in control (no point shorting into that).
+  aplus_only: false
+  aplus:
+    min_price_pct: 40.0        # only short badly overextended pumps
+    min_vol_spike: 8.0         # climax volume
+    min_liquidity_usd: 50000   # avoid dust where fills/data are unreliable
+    rollover_m5_pct: 4.0       # require a clear m5 rollover, not a wobble
+    max_buy_pressure: 0.80     # skip if >80% of recent txns are still buys
+
+# ── Scoring ─────────────────────────────────────────────────
+score:
+  min_alert: 50              # 0-100. Raise for fewer, higher-conviction signals.
+  weights:                   # relative weights of each signal (auto-normalised)
+    price_momentum: 1.0
+    volume_spike: 1.0
+    buy_pressure: 0.8
+    freshness: 0.6
+    holder_concentration: 1.2   # higher concentration => higher dump risk
+    fresh_money_inflow: 0.8
+
+# ── Risk / limit-order model ────────────────────────────────
+risk:
+  side: long                 # "long" or "short". LONG = ride the pump (the bake-off edge).
+  entry_type: market         # "market" = fill at next price (momentum); "limit" = wait for
+                             # a pullback to entry (fade/revert). Market is REQUIRED for the
+                             # long-continuation edge: a limit-at-signal only fills on an
+                             # adverse retrace, which erased the edge in testing.
+  entry_pullback_pct: 0.0    # only used for limit entries; ignored when entry_type=market
+  stop_pct: 10.0             # stop this % below entry (long) / above the top grid rung (short)
+  take_profit_r: [1.5, 2.5]        # TP ladder as R-multiples (×stop). With stop 10% that's
+                                   # +15% / +25%. Wider targets carried the edge; tight 3%
+                                   # scalps went negative after costs (cost eats small wins).
+  # Scale-out: bank half at +15%, let half run to +25%.
+  tp_sizes: [0.5, 0.5]
+  move_stop_to_be_after_tp1: false # OFF: for a momentum long the breakeven trail chops
+                                   # winners to ~0 and lowered expectancy in testing.
+  # Budgeted grid (your "grid + wider stop" idea, made safe): scale into the short
+  # across `levels` rungs spaced `spacing_pct` apart. Sizing is off the AVERAGE
+  # entry with ONE stop above the top rung, so the WHOLE grid's worst case still
+  # equals max_risk_pct — a wider stop with smaller size, never uncapped.
+  grid:
+    levels: 1                # 1 = no grid. Backtest on recorded data showed the grid
+                             # did NOT add edge — set to 3 to test it yourself.
+    spacing_pct: 5.0         # gap between rungs, % of price
+  max_liquidity_fraction: 0.01     # cap position notional to this fraction of pool liquidity
+
+# ── Alert delivery ──────────────────────────────────────────
+alerts:
+  console: true
+  telegram: false            # needs TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID in .env
+  discord: false             # needs DISCORD_WEBHOOK_URL in .env
+
+# ── Modes ───────────────────────────────────────────────────
+modes:
+  # Record every fetched pair snapshot to data/snapshots.jsonl for backtesting.
+  record_snapshots: true
+  # Paper trading: track hypothetical fills/PnL of suggested orders.
+  paper_trading: true
+
+# ── Optional execution hook (OFF BY DEFAULT) ────────────────
+# When enabled, the tool would place the suggested limit orders via an
+# exchange API. Left unimplemented on purpose — advisory-first by design.
+execution:
+  enabled: false

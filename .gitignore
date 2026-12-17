@@ -1,0 +1,22 @@
+# Local configuration and secrets (config.example.yaml is the committed default)
+config.yaml
+.env
+
+# Runtime data. The committed sample recording is the exception.
+data/*
+!data/snapshots.sample.jsonl.gz
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# Editors / OS
+.vscode/
+.idea/
+.claude/
+.DS_Store
+Thumbs.db
